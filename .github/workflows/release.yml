@@ -22,10 +22,10 @@ jobs:
             bin: rust-nurse
             use_cross: true
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-14
             bin: rust-nurse
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-14
             bin: rust-nurse
           - target: x86_64-pc-windows-msvc
             os: windows-latest

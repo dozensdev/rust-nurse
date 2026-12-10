@@ -325,15 +325,18 @@ fn run_scan(cli: &Cli) -> i32 {
         && !cli.fix
         && cli.project.is_empty()
         && cli.paths.is_empty()
-        && matches!(mode, JsonReportMode::Full);
+        && matches!(mode, JsonReportMode::Full)
+        && project.root_dir == project.workspace_root
+        && !files.is_empty();
 
     let whole_cache_key = if can_use_whole_cache {
         get_worktree_fingerprint(&project.workspace_root).map(|wt| {
             let cfg_str = serde_json::to_string(&config).unwrap_or_default();
             hash_bytes(
                 format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}",
                     env!("CARGO_PKG_VERSION"),
+                    project.root_dir.to_string_lossy(),
                     wt,
                     cfg_str,
                     run_clippy,

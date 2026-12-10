@@ -5,7 +5,7 @@ pub mod module_graph;
 pub mod supply_chain;
 pub mod unused_deps;
 
-use rust_nurse_core::{Diagnostic, ProjectInfo, NurseConfig};
+use rust_nurse_core::{Diagnostic, NurseConfig, ProjectInfo};
 use std::path::PathBuf;
 
 pub struct ScanOptions {

@@ -57,7 +57,10 @@ pub fn ping() { let _ = alpha::hello; }
     let rules: Vec<&str> = diags.iter().map(|d| d.rule.as_str()).collect();
 
     assert!(rules.contains(&"unused-module-file"), "got {rules:?}");
-    assert!(rules.contains(&"circular-module-dependency"), "got {rules:?}");
+    assert!(
+        rules.contains(&"circular-module-dependency"),
+        "got {rules:?}"
+    );
     assert!(rules.contains(&"unused-pub-item"), "got {rules:?}");
 }
 
@@ -88,6 +91,10 @@ fn corpus_eval_on_self_workspace_is_fast_and_consistent() {
     let score = LocalScoreEngine.compute(&diags, project.source_file_count);
     let elapsed_ms = start.elapsed().as_millis();
 
-    assert!(score.score >= 70, "unexpectedly low self-score: {}", score.score);
+    assert!(
+        score.score >= 70,
+        "unexpectedly low self-score: {}",
+        score.score
+    );
     assert!(elapsed_ms < 10_000, "corpus eval too slow: {elapsed_ms}ms");
 }

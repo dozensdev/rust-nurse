@@ -33,7 +33,12 @@ struct CompilerSpan {
 
 pub fn run_clippy(project: &ProjectInfo) -> Vec<Diagnostic> {
     let output = match Command::new("cargo")
-        .args(["clippy", "--message-format=json", "--quiet", "--all-targets"])
+        .args([
+            "clippy",
+            "--message-format=json",
+            "--quiet",
+            "--all-targets",
+        ])
         .current_dir(&project.workspace_root)
         .output()
     {

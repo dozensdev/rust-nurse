@@ -162,7 +162,7 @@ fn strip_span_debug(input: &str) -> String {
         } else if after.starts_with("Span") {
             PREFIX.len() + "Span".len()
         } else {
-            let end = after.find(|c| c == ',' || c == '}').unwrap_or(after.len());
+            let end = after.find([',', '}']).unwrap_or(after.len());
             PREFIX.len() + end
         };
         rest = &rest[idx + consumed..];
@@ -192,12 +192,7 @@ fn collect_pat_idents(pat: &Pat, out: &mut Vec<String>) {
 impl<'ast> Visit<'ast> for FnCollector {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         let prev = self.in_test;
-        if node.ident == "tests"
-            || node
-                .attrs
-                .iter()
-                .any(|a| a.path().is_ident("cfg"))
-        {
+        if node.ident == "tests" || node.attrs.iter().any(|a| a.path().is_ident("cfg")) {
             self.in_test = true;
         }
         visit::visit_item_mod(self, node);

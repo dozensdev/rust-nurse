@@ -1,6 +1,6 @@
 use rust_nurse_core::{
-    Category, Diagnostic, DiagnosticPipeline, JsonReportMode, LocalScoreEngine, ProjectInfo,
-    RuleSeveritySetting, NurseConfig, ScoreEngine, Severity, Tier, build_json_report,
+    Category, Diagnostic, DiagnosticPipeline, JsonReportMode, LocalScoreEngine, NurseConfig,
+    ProjectInfo, RuleSeveritySetting, ScoreEngine, Severity, Tier, build_json_report,
     build_sarif_report, filter_new_against_baseline,
 };
 use std::collections::BTreeSet;
@@ -28,11 +28,20 @@ fn make_diag(rule: &str, severity: Severity, category: Category, file_path: &str
 
 #[test]
 fn pipeline_auto_suppresses_test_noise_in_tests_dir() {
-    let mut pipeline =
-        DiagnosticPipeline::new(Path::new("."), NurseConfig::default(), true, false);
+    let mut pipeline = DiagnosticPipeline::new(Path::new("."), NurseConfig::default(), true, false);
     let diags = vec![
-        make_diag("no-unwrap-in-prod", Severity::Warning, Category::Correctness, "tests/it.rs"),
-        make_diag("no-unwrap-in-prod", Severity::Warning, Category::Correctness, "src/lib.rs"),
+        make_diag(
+            "no-unwrap-in-prod",
+            Severity::Warning,
+            Category::Correctness,
+            "tests/it.rs",
+        ),
+        make_diag(
+            "no-unwrap-in-prod",
+            Severity::Warning,
+            Category::Correctness,
+            "src/lib.rs",
+        ),
     ];
     let out = pipeline.process(diags);
     assert_eq!(out.len(), 1);
@@ -47,8 +56,18 @@ fn pipeline_applies_severity_overrides_and_no_warnings() {
 
     let mut pipeline = DiagnosticPipeline::new(Path::new("."), cfg, false, false);
     let diags = vec![
-        make_diag("no-dbg-macro", Severity::Warning, Category::Correctness, "src/lib.rs"),
-        make_diag("no-unwrap-in-prod", Severity::Warning, Category::Correctness, "src/lib.rs"),
+        make_diag(
+            "no-dbg-macro",
+            Severity::Warning,
+            Category::Correctness,
+            "src/lib.rs",
+        ),
+        make_diag(
+            "no-unwrap-in-prod",
+            Severity::Warning,
+            Category::Correctness,
+            "src/lib.rs",
+        ),
     ];
     let out = pipeline.process(diags);
     assert_eq!(out.len(), 1);
@@ -82,8 +101,18 @@ fn local_score_engine_computes_healthy_and_penalized_scores() {
 
 #[test]
 fn sarif_and_baseline_filtering_work() {
-    let d1 = make_diag("no-unwrap-in-prod", Severity::Warning, Category::Correctness, "src/lib.rs");
-    let mut d2 = make_diag("no-hardcoded-secrets", Severity::Error, Category::Security, "src/lib.rs");
+    let d1 = make_diag(
+        "no-unwrap-in-prod",
+        Severity::Warning,
+        Category::Correctness,
+        "src/lib.rs",
+    );
+    let mut d2 = make_diag(
+        "no-hardcoded-secrets",
+        Severity::Error,
+        Category::Security,
+        "src/lib.rs",
+    );
     d2.line = 25;
 
     let sarif = build_sarif_report("0.1.0", &[d1.clone(), d2.clone()]);
@@ -101,7 +130,15 @@ fn sarif_and_baseline_filtering_work() {
         source_file_count: 1,
         has_cargo_lock: true,
     };
-    let baseline = build_json_report("0.1.0", JsonReportMode::Full, &project, std::slice::from_ref(&d1), None, None, vec![]);
+    let baseline = build_json_report(
+        "0.1.0",
+        JsonReportMode::Full,
+        &project,
+        std::slice::from_ref(&d1),
+        None,
+        None,
+        vec![],
+    );
     let (new_only, suppressed) = filter_new_against_baseline(vec![d1, d2], &baseline);
     assert_eq!(suppressed, 1);
     assert_eq!(new_only.len(), 1);

@@ -1,5 +1,5 @@
 use crate::brand::{INLINE_DISABLE_LINE, INLINE_DISABLE_NEXT_LINE};
-use crate::config::{RuleSeveritySetting, NurseConfig};
+use crate::config::{NurseConfig, RuleSeveritySetting};
 use crate::project::classify_file_context;
 use crate::types::{Category, Diagnostic, FileContext, Severity, SuppressedRuleCount};
 use globset::{Glob, GlobSet, GlobSetBuilder};

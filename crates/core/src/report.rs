@@ -39,7 +39,10 @@ pub fn build_json_report(
             score_label: score.map(|s| s.label.clone()),
         },
         diff,
-        diagnostics: diagnostics.iter().map(JsonReportDiagnosticV3::from).collect(),
+        diagnostics: diagnostics
+            .iter()
+            .map(JsonReportDiagnosticV3::from)
+            .collect(),
         suppressed,
     }
 }

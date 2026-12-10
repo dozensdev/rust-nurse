@@ -1,4 +1,4 @@
-use rust_nurse_core::{ProjectInfo, NurseConfig};
+use rust_nurse_core::{NurseConfig, ProjectInfo};
 use rust_nurse_rules::ast_visitor::{AstScanContext, run_ast_rules};
 use rust_nurse_rules::security_scan::scan_secrets_in_source;
 use std::collections::BTreeSet;

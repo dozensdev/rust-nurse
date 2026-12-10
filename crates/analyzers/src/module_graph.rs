@@ -101,10 +101,7 @@ pub fn analyze_module_graph(project: &ProjectInfo) -> Vec<Diagnostic> {
                 file_path.file_name().and_then(|s| s.to_str()),
                 Some("lib.rs" | "main.rs" | "mod.rs")
             );
-            let stem = file_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
+            let stem = file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 
             for submod in visitor.submods {
                 if let Some(sub_path) =
@@ -294,9 +291,7 @@ impl<'ast> Visit<'ast> for ModGraphVisitor {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        if self.collect_pub
-            && matches!(node.vis, Visibility::Public(_))
-            && node.sig.ident != "main"
+        if self.collect_pub && matches!(node.vis, Visibility::Public(_)) && node.sig.ident != "main"
         {
             let sp = node.sig.ident.span().start();
             self.pub_items

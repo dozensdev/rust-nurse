@@ -99,10 +99,7 @@ pub fn build_sarif_report(tool_version: &str, diagnostics: &[Diagnostic]) -> Sar
             rules.push(SarifRuleDescriptor {
                 id: rule_id.clone(),
                 short_description: SarifMessage {
-                    text: diag
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| diag.rule.clone()),
+                    text: diag.title.clone().unwrap_or_else(|| diag.rule.clone()),
                 },
                 help: SarifMessage {
                     text: diag.help.clone(),
@@ -161,11 +158,7 @@ pub fn filter_new_against_baseline(
     current: Vec<Diagnostic>,
     baseline: &JsonReportV3,
 ) -> (Vec<Diagnostic>, usize) {
-    let baseline_ids: HashSet<&str> = baseline
-        .diagnostics
-        .iter()
-        .map(|d| d.id.as_str())
-        .collect();
+    let baseline_ids: HashSet<&str> = baseline.diagnostics.iter().map(|d| d.id.as_str()).collect();
 
     let total_before = current.len();
     let new_only: Vec<Diagnostic> = current

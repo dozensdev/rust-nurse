@@ -1,5 +1,5 @@
 use crate::brand::{CONFIG_FILENAMES, PRIMARY_CONFIG_FILENAME};
-use crate::error::{Result, NurseError};
+use crate::error::{NurseError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -56,12 +56,11 @@ pub fn load_config(start_dir: &Path, boundary_dir: &Path) -> Result<LoadedConfig
         for filename in CONFIG_FILENAMES {
             let candidate = dir.join(filename);
             if candidate.is_file() {
-                let raw = fs::read_to_string(&candidate).map_err(|source| {
-                    NurseError::ConfigRead {
+                let raw =
+                    fs::read_to_string(&candidate).map_err(|source| NurseError::ConfigRead {
                         path: candidate.clone(),
                         source,
-                    }
-                })?;
+                    })?;
                 let config: NurseConfig =
                     toml::from_str(&raw).map_err(|err| NurseError::ConfigParse {
                         path: candidate.clone(),
@@ -118,11 +117,10 @@ fn try_load_from_cargo_toml(path: &Path) -> Result<Option<NurseConfig>> {
         path: path.to_path_buf(),
         source,
     })?;
-    let parsed: CargoTomlPartial =
-        toml::from_str(&raw).map_err(|err| NurseError::ConfigParse {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
+    let parsed: CargoTomlPartial = toml::from_str(&raw).map_err(|err| NurseError::ConfigParse {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
 
     if let Some(cfg) = parsed
         .package

@@ -275,10 +275,7 @@ fn check_deps_table(
         }
 
         if let Some(t) = spec.as_table() {
-            if t.contains_key("git")
-                && !t.contains_key("rev")
-                && !t.contains_key("tag")
-            {
+            if t.contains_key("git") && !t.contains_key("rev") && !t.contains_key("tag") {
                 diagnostics.push(Diagnostic {
                     file_path: rel_manifest.to_string(),
                     plugin: rust_nurse_core::brand::APP_NAME.to_string(),
@@ -290,8 +287,9 @@ fn check_deps_table(
                     message: format!(
                         "Git dependency `{dep_name}` in [{section}] has no `rev` or `tag` pin."
                     ),
-                    help: "Pin `rev = \"<commit-sha>\"` or `tag = \"...\"` for supply-chain safety."
-                        .to_string(),
+                    help:
+                        "Pin `rev = \"<commit-sha>\"` or `tag = \"...\"` for supply-chain safety."
+                            .to_string(),
                     line: 1,
                     column: 1,
                     end_line: None,

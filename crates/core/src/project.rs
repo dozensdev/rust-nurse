@@ -1,4 +1,4 @@
-use crate::error::{Result, NurseError};
+use crate::error::{NurseError, Result};
 use crate::types::{CrateInfo, FileContext, ProjectInfo};
 use cargo_metadata::{DependencyKind, MetadataCommand, TargetKind};
 use ignore::WalkBuilder;
@@ -43,9 +43,8 @@ pub fn normalize_path(path: PathBuf) -> PathBuf {
 }
 
 pub fn discover_project(target_dir: &Path) -> Result<ProjectInfo> {
-    let abs_target = normalize_path(
-        fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf()),
-    );
+    let abs_target =
+        normalize_path(fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf()));
     let source_files = list_rust_source_files(&abs_target);
     let manifest_opt = find_nearest_cargo_toml(&abs_target);
 

@@ -5,11 +5,15 @@ on:
     branches: [main]
     paths-ignore:
       - "**.md"
+      - "**.png"
+      - "assets/**"
       - "LICENSE"
       - ".gitignore"
   pull_request:
     paths-ignore:
       - "**.md"
+      - "**.png"
+      - "assets/**"
       - "LICENSE"
       - ".gitignore"
 

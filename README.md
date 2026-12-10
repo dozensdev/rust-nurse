@@ -1,8 +1,6 @@
-```text
-   _~^~^~_
- \) / + \ (/   rust-nurse
-   '_   _'
-```
+<p align="center">
+  <img src="./assets/banner.png" alt="rust-nurse" width="100%">
+</p>
 
 **rust-nurse** runs deterministic health checks on Rust crates and workspaces. It reports issues across security, `unsafe` invariants, async/concurrency, correctness, performance, Cargo manifests, and module architecture, and computes a `0-100` local health score.
 

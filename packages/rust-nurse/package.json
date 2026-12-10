@@ -1,0 +1,36 @@
+{
+  "name": "rust-nurse",
+  "version": "0.1.0",
+  "description": "Fast, deterministic health scanner for Rust crates and workspaces.",
+  "license": "MIT",
+  "keywords": [
+    "rust",
+    "linter",
+    "clippy",
+    "security",
+    "static-analysis",
+    "health-check"
+  ],
+  "bin": {
+    "rust-nurse": "bin/rust-nurse.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "rustNurse": {
+    "repo": "dozensdev/rust-nurse"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dozensdev/rust-nurse.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dozensdev/rust-nurse/issues"
+  }
+}

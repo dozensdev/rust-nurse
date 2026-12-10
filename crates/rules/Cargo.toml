@@ -1,0 +1,17 @@
+[package]
+name = "rust-nurse-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+proc-macro2.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rust-nurse-core = { path = "../core" }
+syn.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

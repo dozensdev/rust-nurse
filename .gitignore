@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.rust-nurse-cache/
+.rust-doctor-cache/
+.agents/
+.gemini/
+temp/
+*.pdb
+*.tgz
+baseline.json
+rust-nurse.sarif

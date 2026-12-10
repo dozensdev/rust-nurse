@@ -39,6 +39,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build binary (native)
         if: ${{ !matrix.use_cross && !matrix.use_zigbuild }}

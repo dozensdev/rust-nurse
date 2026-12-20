@@ -860,5 +860,7 @@ pub fn ruleset_hash(project: &ProjectInfo) -> String {
         .map(|r| r.id.as_str())
         .collect();
     ids.sort_unstable();
-    hash_bytes(ids.join(",").as_bytes())
+    // Include the tool version so per-file caches from older binaries are
+    // invalidated when rule logic changes between releases.
+    hash_bytes(format!("{}|{}", env!("CARGO_PKG_VERSION"), ids.join(",")).as_bytes())
 }

@@ -1,6 +1,8 @@
 use crate::registry::{find_rule, should_enable_rule};
+use regex::Regex;
 use rust_nurse_core::{Diagnostic, NurseConfig, ProjectInfo};
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 use syn::parse::Parser as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -9,8 +11,8 @@ use syn::{
     Attribute, BinOp, Block, Expr, ExprAsync, ExprBinary, ExprBlock, ExprCall, ExprCast,
     ExprForLoop, ExprIf, ExprLit, ExprLoop, ExprMacro, ExprMatch, ExprMethodCall, ExprUnsafe,
     ExprWhile, ImplItemFn, Item, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStatic, ItemStruct,
-    ItemUse, Lit, Local, Macro, Pat, Path, StaticMutability, Stmt, StmtMacro, Token, Type, UseTree,
-    Visibility,
+    ItemUse, Lit, Local, Macro, Member, Pat, Path, StaticMutability, Stmt, StmtMacro, Token, Type,
+    UseTree, Visibility,
 };
 
 pub struct AstScanContext<'a> {
@@ -60,16 +62,34 @@ pub fn run_ast_rules(ctx: &AstScanContext<'_>, file: &syn::File) -> Vec<Diagnost
         tainted_vars: HashSet::new(),
         sanitized_vars: HashSet::new(),
         float_vars: HashSet::new(),
+        int_vars: HashMap::new(),
         pub_fn_params: HashSet::new(),
         diagnostics: Vec::new(),
         in_test: false,
         in_async: false,
         in_main: false,
+        in_unsafe_fn: false,
+        in_else_chain: false,
         loop_depth: 0,
         nesting_depth: 0,
     };
     visitor.visit_file(file);
     visitor.diagnostics
+}
+
+/// Bit width of an integer primitive type (`None` for non-integers).
+fn int_type_width(ty: &Type) -> Option<u32> {
+    if let Type::Path(tp) = ty {
+        return match path_to_string(&tp.path).as_str() {
+            "u8" | "i8" => Some(8),
+            "u16" | "i16" => Some(16),
+            "u32" | "i32" => Some(32),
+            "u64" | "i64" | "usize" | "isize" => Some(64),
+            "u128" | "i128" => Some(128),
+            _ => None,
+        };
+    }
+    None
 }
 
 struct RuleVisitor<'a, 'b> {
@@ -80,11 +100,14 @@ struct RuleVisitor<'a, 'b> {
     tainted_vars: HashSet<String>,
     sanitized_vars: HashSet<String>,
     float_vars: HashSet<String>,
+    int_vars: HashMap<String, u32>,
     pub_fn_params: HashSet<String>,
     diagnostics: Vec<Diagnostic>,
     in_test: bool,
     in_async: bool,
     in_main: bool,
+    in_unsafe_fn: bool,
+    in_else_chain: bool,
     loop_depth: usize,
     nesting_depth: usize,
 }
@@ -135,15 +158,33 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
     }
 
     fn has_safety_comment_above(&self, line: usize) -> bool {
+        // Walk upward past blank lines and comments (not just a fixed 3-line
+        // window) so a SAFETY comment separated by further comments or blanks
+        // is still honored. Any code or attribute in between breaks adjacency.
         let idx = line.saturating_sub(1);
-        for offset in 0..=3 {
-            if let Some(target_idx) = idx.checked_sub(offset) {
-                if let Some(text) = self.ctx.lines.get(target_idx) {
-                    if is_substantive_safety_comment(text) {
-                        return true;
-                    }
-                }
+        for offset in 0..=15 {
+            let Some(target_idx) = idx.checked_sub(offset) else {
+                break;
+            };
+            let Some(text) = self.ctx.lines.get(target_idx) else {
+                break;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
             }
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                if is_substantive_safety_comment(trimmed) {
+                    return true;
+                }
+                continue;
+            }
+            // The target line itself (offset 0) may carry a trailing comment;
+            // anything else that is code breaks adjacency.
+            if offset == 0 {
+                continue;
+            }
+            break;
         }
         false
     }
@@ -175,14 +216,17 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
         span: proc_macro2::Span,
         block: &Block,
         fn_floats: HashSet<String>,
+        fn_ints: HashMap<String, u32>,
     ) {
         let prev_test = self.in_test;
         let prev_async = self.in_async;
         let prev_main = self.in_main;
+        let prev_unsafe_fn = self.in_unsafe_fn;
         let prev_nesting = self.nesting_depth;
         let prev_tainted = std::mem::take(&mut self.tainted_vars);
         let prev_sanitized = std::mem::take(&mut self.sanitized_vars);
         let prev_floats = std::mem::replace(&mut self.float_vars, fn_floats);
+        let prev_ints = std::mem::take(&mut self.int_vars);
 
         if has_test_attr(attrs) {
             self.in_test = true;
@@ -193,7 +237,13 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
         if name == "main" {
             self.in_main = true;
         }
+        if is_unsafe {
+            // Inside an `unsafe fn` the signature-level SAFETY comment covers
+            // the whole body; inner `unsafe` blocks need no extra comment.
+            self.in_unsafe_fn = true;
+        }
         self.nesting_depth = 0;
+        self.int_vars = fn_ints;
 
         if is_unsafe && !self.in_test && !self.has_safety_comment_above(span.start().line) {
             self.emit(
@@ -238,10 +288,12 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
         self.in_test = prev_test;
         self.in_async = prev_async;
         self.in_main = prev_main;
+        self.in_unsafe_fn = prev_unsafe_fn;
         self.nesting_depth = prev_nesting;
         self.tainted_vars = prev_tainted;
         self.sanitized_vars = prev_sanitized;
         self.float_vars = prev_floats;
+        self.int_vars = prev_ints;
         self.pub_fn_params.clear();
     }
 }
@@ -277,6 +329,20 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         collect_use_aliases(&node.tree, String::new(), &mut self.aliases);
+        if !self.in_test {
+            if let Some(root) = use_tree_root_ident(&node.tree) {
+                let root_lower = root.to_ascii_lowercase();
+                if root_lower == "md5" || root_lower == "sha1" {
+                    self.emit(
+                        "no-weak-crypto",
+                        node.use_token.span,
+                        format!(
+                            "`{root}` weak hash crate imported; MD5/SHA-1 are collision-vulnerable — use SHA-2 (`sha2`) or BLAKE3."
+                        ),
+                    );
+                }
+            }
+        }
         if self.ctx.is_lib_crate
             && !self.in_test
             && matches!(node.vis, Visibility::Public(_))
@@ -361,6 +427,16 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                     if is_float_pat_type(&node.pat) || is_float_literal(&init.expr) {
                         self.float_vars.insert(var_name.clone());
                     }
+                    if let Some(width) = pat_int_width(&node.pat) {
+                        self.int_vars.insert(var_name.clone(), width);
+                    } else if let Expr::Lit(ExprLit {
+                        lit: Lit::Int(li), ..
+                    }) = &*init.expr
+                    {
+                        if let Some(width) = int_suffix_width(li.suffix()) {
+                            self.int_vars.insert(var_name.clone(), width);
+                        }
+                    }
                     if is_sanitized_path_expr(&init.expr) {
                         self.sanitized_vars.insert(var_name);
                     } else if is_tainted_expr(
@@ -392,6 +468,7 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
             self.pub_fn_params = collect_pub_string_params(&node.sig);
         }
         let fn_floats = collect_float_params(&node.sig);
+        let fn_ints = collect_int_params(&node.sig);
         let name = node.sig.ident.to_string();
         let is_async = node.sig.asyncness.is_some();
         let is_unsafe = node.sig.unsafety.is_some();
@@ -405,6 +482,7 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
             node.sig.span(),
             &node.block,
             fn_floats,
+            fn_ints,
         );
         self.pub_fn_params = prev_params;
     }
@@ -415,6 +493,7 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
             self.pub_fn_params = collect_pub_string_params(&node.sig);
         }
         let fn_floats = collect_float_params(&node.sig);
+        let fn_ints = collect_int_params(&node.sig);
         let name = node.sig.ident.to_string();
         let is_async = node.sig.asyncness.is_some();
         let is_unsafe = node.sig.unsafety.is_some();
@@ -428,6 +507,7 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
             node.sig.span(),
             &node.block,
             fn_floats,
+            fn_ints,
         );
         self.pub_fn_params = prev_params;
     }
@@ -440,7 +520,10 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
     }
 
     fn visit_expr_unsafe(&mut self, node: &'ast ExprUnsafe) {
-        if !self.in_test && !self.has_safety_comment_above(node.span().start().line) {
+        if !self.in_test
+            && !self.in_unsafe_fn
+            && !self.has_safety_comment_above(node.span().start().line)
+        {
             self.emit(
                 "no-unsafe-without-safety-comment",
                 node.unsafe_token.span,
@@ -505,8 +588,13 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
     }
 
     fn visit_expr_if(&mut self, node: &'ast ExprIf) {
-        self.nesting_depth += 1;
-        if !self.in_test && self.nesting_depth == self.ctx.max_nesting_depth + 1 {
+        // `else if` chains are idiomatic dispatch, not nested control flow:
+        // only the first `if` of a chain counts toward nesting depth.
+        let chain_eligible = !self.in_else_chain;
+        if chain_eligible {
+            self.nesting_depth += 1;
+        }
+        if !self.in_test && chain_eligible && self.nesting_depth == self.ctx.max_nesting_depth + 1 {
             self.emit(
                 "deep-nesting",
                 node.if_token.span,
@@ -516,8 +604,17 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                 ),
             );
         }
-        visit::visit_expr_if(self, node);
-        self.nesting_depth -= 1;
+        visit::visit_expr(self, &node.cond);
+        visit::visit_block(self, &node.then_branch);
+        if let Some((_, else_expr)) = &node.else_branch {
+            let prev = self.in_else_chain;
+            self.in_else_chain = true;
+            visit::visit_expr(self, else_expr);
+            self.in_else_chain = prev;
+        }
+        if chain_eligible {
+            self.nesting_depth -= 1;
+        }
     }
 
     fn visit_expr_match(&mut self, node: &'ast ExprMatch) {
@@ -704,6 +801,7 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
 
         if (method == "get" || method == "post" || method == "put" || method == "delete")
             && !self.in_test
+            && is_http_client_receiver(&node.receiver)
         {
             if let Some(arg) = node.args.first() {
                 if is_tainted_or_format(arg, &self.tainted_vars) {
@@ -714,7 +812,15 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                             "HTTP `.{method}(...)` called with dynamically formatted URL (SSRF risk)."
                         ),
                     );
-                } else if self.ctx.is_lib_crate && is_direct_pub_param(arg, &self.pub_fn_params) {
+                } else if self.ctx.is_lib_crate
+                    // `.get()` on a loosely "client"-named receiver is very
+                    // often a plain map/KV lookup; only raise the
+                    // unvalidated-parameter warning for non-GET verbs and
+                    // receivers that name a known HTTP crate.
+                    && method != "get"
+                    && is_strict_http_client_receiver(&node.receiver)
+                    && is_direct_pub_param(arg, &self.pub_fn_params)
+                {
                     self.emit_with_severity(
                         "no-ssrf-format-url",
                         node.method.span(),
@@ -842,23 +948,48 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                 );
             }
 
-            if matches_path_tail(&path_str, "Command::new")
-                && !self.in_test
-                && node.args.first().is_some_and(|a| {
-                    is_tainted_expr(
-                        a,
-                        &self.tainted_vars,
-                        &self.pub_fn_params,
-                        &self.tainted_return_fns,
-                    )
-                })
+            if matches_path_tail(&path_str, "Command::new") && !self.in_test {
+                if let Some(arg) = node.args.first() {
+                    if is_tainted_or_format(arg, &self.tainted_vars) {
+                        self.emit(
+                            "no-command-shell-injection",
+                            expr_path.span(),
+                            "`Command::new` called with a formatted or user-controlled executable string."
+                                .to_string(),
+                        );
+                    } else if self.ctx.is_lib_crate && is_direct_pub_param(arg, &self.pub_fn_params)
+                    {
+                        self.emit_with_severity(
+                            "no-command-shell-injection",
+                            expr_path.span(),
+                            "`Command::new` receives an unvalidated public string parameter; allow-list executable paths."
+                                .to_string(),
+                            Some(rust_nurse_core::Severity::Warning),
+                        );
+                    }
+                }
+            }
+
+            if !self.in_test
+                && (path_str.contains("reqwest")
+                    || path_str.contains("ureq")
+                    || path_str.contains("surf"))
+                && (matches_path_tail(&path_str, "get")
+                    || matches_path_tail(&path_str, "post")
+                    || matches_path_tail(&path_str, "put")
+                    || matches_path_tail(&path_str, "delete"))
             {
-                self.emit(
-                    "no-command-shell-injection",
-                    expr_path.span(),
-                    "`Command::new` called with dynamically formatted executable string."
-                        .to_string(),
-                );
+                if let Some(arg) = node.args.first() {
+                    if is_tainted_or_format(arg, &self.tainted_vars) {
+                        self.emit(
+                            "no-ssrf-format-url",
+                            expr_path.span(),
+                            format!(
+                                "`{path_str}` called with dynamically formatted URL (SSRF risk)."
+                            ),
+                        );
+                    }
+                }
             }
 
             if self.in_async && !self.in_test && path_str.starts_with("reqwest::blocking") {
@@ -1138,11 +1269,23 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
 
     fn visit_expr_cast(&mut self, node: &'ast ExprCast) {
         if !self.in_test && is_numeric_type(&node.ty) && !matches!(&*node.expr, Expr::Lit(_)) {
-            self.emit(
-                "no-lossy-as-cast",
-                node.as_token.span,
-                "Numeric `as` cast may silently truncate or wrap; consider `TryFrom`.".to_string(),
-            );
+            // Only flag casts that can actually lose information: when the
+            // source width is known and fits in the target, the cast is a
+            // lossless widening (e.g. `u32 as u64`) and must not be flagged.
+            let source_width = self.expr_int_width(&node.expr);
+            let target_width = int_type_width(&node.ty);
+            let lossy = match (source_width, target_width) {
+                (Some(s), Some(t)) => s > t,
+                _ => true,
+            };
+            if lossy {
+                self.emit(
+                    "no-lossy-as-cast",
+                    node.as_token.span,
+                    "Numeric `as` cast may silently truncate or wrap; consider `TryFrom`."
+                        .to_string(),
+                );
+            }
         }
         visit::visit_expr_cast(self, node);
     }
@@ -1190,7 +1333,8 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
             );
         }
 
-        if name == "assert"
+        if !self.in_test
+            && name == "assert"
             && (tokens_str.contains(" == ") || tokens_str.contains(" != "))
             && !tokens_str.contains("&&")
             && !tokens_str.contains("||")
@@ -1225,6 +1369,58 @@ impl<'a, 'b> RuleVisitor<'a, 'b> {
                 mac.path.span(),
                 format!("Eager `format!()` inside `{name}!()`; pass format args directly."),
             );
+        }
+
+        // Build-then-use detection: a SQL query or outbound URL assembled with
+        // `format!()` from user-controlled values, even before it reaches the
+        // query/HTTP API. Warning level because the sink is not confirmed here.
+        if name == "format" && !self.in_test {
+            if let Ok(args) =
+                Punctuated::<Expr, Token![,]>::parse_terminated.parse2(mac.tokens.clone())
+            {
+                let literal_text = match args.first() {
+                    Some(Expr::Lit(el)) => match &el.lit {
+                        Lit::Str(ls) => ls.value(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                };
+                let args_tainted = args.iter().skip(1).any(|a| {
+                    is_tainted_expr(
+                        a,
+                        &self.tainted_vars,
+                        &self.pub_fn_params,
+                        &self.tainted_return_fns,
+                    )
+                }) || {
+                    // Inline-captured placeholders (`format!("{user}")`) carry
+                    // taint too, even with no positional arguments.
+                    extract_format_placeholders(&literal_text).iter().any(|p| {
+                        self.tainted_vars.contains(p)
+                            || self.pub_fn_params.contains(p)
+                            || self.tainted_return_fns.contains(p)
+                    })
+                };
+                if args_tainted && !literal_text.is_empty() {
+                    if sql_keyword_hit(&literal_text) {
+                        self.emit_with_severity(
+                            "no-sql-format-injection",
+                            mac.path.span(),
+                            "SQL query string built with `format!()` from user-controlled values; use parameterized bindings."
+                                .to_string(),
+                            Some(rust_nurse_core::Severity::Warning),
+                        );
+                    } else if http_url_literal(&literal_text) {
+                        self.emit_with_severity(
+                            "no-ssrf-format-url",
+                            mac.path.span(),
+                            "Outbound URL built with `format!()` from user-controlled values; validate scheme/host before requesting."
+                                .to_string(),
+                            Some(rust_nurse_core::Severity::Warning),
+                        );
+                    }
+                }
+            }
         }
 
         // Traverse AST expressions inside macro arguments (e.g. `println!("{}", v.unwrap())`)
@@ -1314,6 +1510,71 @@ fn is_numeric_type(ty: &Type) -> bool {
     false
 }
 
+fn collect_int_params(sig: &syn::Signature) -> HashMap<String, u32> {
+    let mut out = HashMap::new();
+    for input in &sig.inputs {
+        if let syn::FnArg::Typed(pat_ty) = input {
+            if let Some(width) = int_type_width(&pat_ty.ty) {
+                if let Some(ident) = extract_pat_ident(&pat_ty.pat) {
+                    out.insert(ident, width);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn pat_int_width(pat: &Pat) -> Option<u32> {
+    if let Pat::Type(pt) = pat {
+        return int_type_width(&pt.ty);
+    }
+    None
+}
+
+fn int_suffix_width(suffix: &str) -> Option<u32> {
+    match suffix {
+        "u8" | "i8" => Some(8),
+        "u16" | "i16" => Some(16),
+        "u32" | "i32" => Some(32),
+        "u64" | "i64" | "usize" | "isize" => Some(64),
+        "u128" | "i128" => Some(128),
+        _ => None,
+    }
+}
+
+impl<'a, 'b> RuleVisitor<'a, 'b> {
+    /// Best-effort integer bit width of an expression, used by the
+    /// `no-lossy-as-cast` rule to distinguish lossless widening casts from
+    /// truncating ones.
+    fn expr_int_width(&self, expr: &Expr) -> Option<u32> {
+        match expr {
+            Expr::Lit(ExprLit {
+                lit: Lit::Int(li), ..
+            }) => int_suffix_width(li.suffix()),
+            Expr::Path(p) if p.path.get_ident().is_some() => self
+                .int_vars
+                .get(&p.path.get_ident().unwrap().to_string())
+                .copied(),
+            Expr::MethodCall(m) => {
+                // `len`/`count`/`capacity` return `usize`.
+                match m.method.to_string().as_str() {
+                    "len" | "count" | "capacity" => Some(64),
+                    _ => None,
+                }
+            }
+            Expr::Cast(c) => int_type_width(&c.ty),
+            Expr::Paren(e) => self.expr_int_width(&e.expr),
+            Expr::Group(e) => self.expr_int_width(&e.expr),
+            Expr::Reference(e) => self.expr_int_width(&e.expr),
+            Expr::Unary(e) => self.expr_int_width(&e.expr),
+            Expr::Binary(b) => self
+                .expr_int_width(&b.left)
+                .or_else(|| self.expr_int_width(&b.right)),
+            _ => None,
+        }
+    }
+}
+
 fn is_err_wildcard_pat(pat: &Pat) -> bool {
     if let Pat::TupleStruct(ts) = pat {
         let name = path_to_string(&ts.path);
@@ -1345,13 +1606,111 @@ fn is_float_literal(expr: &Expr) -> bool {
     )
 }
 
+/// Collects identifier-like text from a receiver expression (paths, method
+/// names, field members, call functions) so HTTP-client receivers such as
+/// `reqwest::Client::new()`, `self.client`, or `http` can be recognized.
+fn collect_receiver_idents(expr: &Expr, out: &mut String) {
+    match expr {
+        Expr::Path(p) => {
+            for seg in &p.path.segments {
+                out.push_str(&seg.ident.to_string());
+                out.push(' ');
+            }
+        }
+        Expr::Call(c) => collect_receiver_idents(&c.func, out),
+        Expr::MethodCall(m) => {
+            out.push_str(&m.method.to_string());
+            out.push(' ');
+            collect_receiver_idents(&m.receiver, out);
+        }
+        Expr::Field(f) => {
+            if let Member::Named(ident) = &f.member {
+                out.push_str(&ident.to_string());
+                out.push(' ');
+            }
+            collect_receiver_idents(&f.base, out);
+        }
+        Expr::Paren(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Group(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Unary(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Reference(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Try(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Await(e) => collect_receiver_idents(&e.base, out),
+        Expr::Index(e) => collect_receiver_idents(&e.expr, out),
+        Expr::Macro(m) => {
+            out.push_str(&path_to_string(&m.mac.path));
+            out.push(' ');
+        }
+        _ => {}
+    }
+}
+
+/// True when the `.get/.post/.put/.delete` receiver plausibly refers to an
+/// HTTP client. Prevents `HashMap::get(key)`-style false positives.
+fn is_http_client_receiver(expr: &Expr) -> bool {
+    const HTTP_HINTS: [&str; 8] = [
+        "reqwest", "client", "http", "ureq", "hyper", "surf", "isahc", "awc",
+    ];
+    let mut text = String::new();
+    collect_receiver_idents(expr, &mut text);
+    let lower = text.to_ascii_lowercase();
+    HTTP_HINTS.iter().any(|h| lower.contains(h))
+}
+
+/// Stricter variant: the receiver must name a known HTTP crate/type. Used for
+/// the "unvalidated public parameter" warning so that ordinary types that
+/// merely contain the substring "client" (KV stores, caches) are not
+/// accused of SSRF.
+fn is_strict_http_client_receiver(expr: &Expr) -> bool {
+    const STRICT_HINTS: [&str; 6] = ["reqwest", "ureq", "hyper", "surf", "isahc", "awc"];
+    let mut text = String::new();
+    collect_receiver_idents(expr, &mut text);
+    let lower = text.to_ascii_lowercase();
+    STRICT_HINTS.iter().any(|h| lower.contains(h))
+}
+
+/// First identifier of a use tree root (`use md5::Md5` -> `md5`).
+fn use_tree_root_ident(tree: &UseTree) -> Option<String> {
+    match tree {
+        UseTree::Path(p) => Some(p.ident.to_string()),
+        UseTree::Name(n) => Some(n.ident.to_string()),
+        UseTree::Rename(r) => Some(r.ident.to_string()),
+        UseTree::Glob(_) => None,
+        UseTree::Group(g) => g.items.iter().find_map(use_tree_root_ident),
+    }
+}
+
+/// True when a format literal looks like a SQL query (SELECT...FROM,
+/// INSERT INTO, DELETE FROM, UPDATE...SET) with word boundaries.
+fn sql_keyword_hit(sql: &str) -> bool {
+    static SQL_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?is)\bSELECT\b.{0,300}?\bFROM\b|\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bUPDATE\b.{0,150}?\bSET\b",
+        )
+        .expect("valid sql keyword regex")
+    });
+    SQL_RE.is_match(sql)
+}
+
+/// True when a format literal is an http(s) URL.
+fn http_url_literal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("http://") || lower.contains("https://")
+}
+
 fn is_eager_alloc_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Macro(m) => path_to_string(&m.mac.path) == "format",
         Expr::Call(c) => {
             if let Expr::Path(p) = &*c.func {
                 let s = path_to_string(&p.path);
-                return s == "String::new" || s == "Vec::new" || s == "String::from";
+                // Zero-arg `::new()` constructors (`String::new`, `Vec::new`,
+                // `HashMap::new`, ...) do not allocate and are const-evaluable
+                // idioms; flagging them as "eager" is noise.
+                if c.args.is_empty() && s.ends_with("::new") {
+                    return false;
+                }
+                return s == "String::from";
             }
             false
         }
@@ -1445,8 +1804,20 @@ fn is_lock_guard_expr(expr: &Expr) -> bool {
     match expr {
         Expr::MethodCall(call) => {
             let m = call.method.to_string();
-            if m == "lock" || m == "read" || m == "write" {
+            if m == "lock" {
+                // `.lock()` is the guard-returning method on Mutex/RwLock.
                 return true;
+            }
+            if m == "read" || m == "write" {
+                // `read`/`write` are far more often I/O (`stream.read(buf)`,
+                // `file.write(buf)`); only treat them as lock guards when the
+                // receiver names something lock-like.
+                let mut text = String::new();
+                collect_receiver_idents(&call.receiver, &mut text);
+                let lower = text.to_ascii_lowercase();
+                return ["mutex", "lock", "rwlock", "parking_lot"]
+                    .iter()
+                    .any(|h| lower.contains(h));
             }
             if m == "unwrap" || m == "expect" {
                 return is_lock_guard_expr(&call.receiver);
@@ -1724,17 +2095,119 @@ fn matches_path_tail(resolved: &str, tail: &str) -> bool {
     resolved == tail || resolved.ends_with(&format!("::{tail}"))
 }
 
+/// Collects functions that plausibly return user-influenced strings: a
+/// function whose string-like parameters flow into a `format!` call, a
+/// `.to_string()`/`.to_owned()` on the parameter, or a string concatenation
+/// involving the parameter. Call sites of such functions are treated as
+/// tainted by the injection rules.
 fn collect_tainted_return_fns(file: &syn::File) -> HashSet<String> {
     let mut set = HashSet::new();
     for item in &file.items {
         if let Item::Fn(f) = item {
-            let body_str = format!("{:?}", f.block.stmts);
-            if body_str.contains("sym: format") || body_str.contains("Add(") {
+            let params: HashSet<String> = f
+                .sig
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    syn::FnArg::Typed(pt) if is_string_like_type(&pt.ty) => {
+                        extract_pat_ident(&pt.pat)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if params.is_empty() {
+                continue;
+            }
+            if body_formats_string_params(&f.block, &params) {
                 set.insert(f.sig.ident.to_string());
             }
         }
     }
     set
+}
+
+/// Extracts named placeholders (`{user}`, `{page:>3}`) from a format string
+/// literal; unnamed `{}` and escaped `{{`/`}}` are ignored.
+fn extract_format_placeholders(literal: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = literal;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        if let Some(escaped) = after.strip_prefix('{') {
+            rest = escaped;
+            continue;
+        }
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        let inner = after[..close].split(':').next().unwrap_or("").trim();
+        if !inner.is_empty()
+            && inner.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !inner.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            out.push(inner.to_string());
+        }
+        rest = &after[close + 1..];
+    }
+    out
+}
+
+fn contains_ident_word(tokens: &str, ident: &str) -> bool {
+    tokens
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|t| t == ident)
+}
+
+fn body_formats_string_params(block: &Block, params: &HashSet<String>) -> bool {
+    struct ParamFlow<'a> {
+        params: &'a HashSet<String>,
+        found: bool,
+    }
+
+    impl<'ast, 'a> Visit<'ast> for ParamFlow<'a> {
+        fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
+            if path_to_string(&node.mac.path) == "format" {
+                let tokens = node.mac.tokens.to_string();
+                if self.params.iter().any(|p| contains_ident_word(&tokens, p)) {
+                    self.found = true;
+                }
+            }
+            visit::visit_expr_macro(self, node);
+        }
+
+        fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+            let m = node.method.to_string();
+            if (m == "to_string" || m == "to_owned")
+                && matches!(&*node.receiver, Expr::Path(p) if p.path.get_ident().is_some()
+                    && self.params.contains(&p.path.get_ident().unwrap().to_string()))
+            {
+                self.found = true;
+            }
+            visit::visit_expr_method_call(self, node);
+        }
+
+        fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
+            if matches!(node.op, BinOp::Add(_)) {
+                for e in [&node.left, &node.right] {
+                    if let Expr::Path(p) = &**e {
+                        if let Some(id) = p.path.get_ident() {
+                            if self.params.contains(&id.to_string()) {
+                                self.found = true;
+                            }
+                        }
+                    }
+                }
+            }
+            visit::visit_expr_binary(self, node);
+        }
+    }
+
+    let mut w = ParamFlow {
+        params,
+        found: false,
+    };
+    w.visit_block(block);
+    w.found
 }
 
 fn collect_float_params(sig: &syn::Signature) -> HashSet<String> {

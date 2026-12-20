@@ -1,6 +1,7 @@
 use rust_nurse_core::brand::APP_NAME;
 use rust_nurse_core::{
-    Category, Diagnostic, ProjectInfo, Severity, Tier, list_rust_source_files, normalize_path,
+    Category, Diagnostic, ProjectInfo, Severity, Tier, exceeds_parse_nesting_depth,
+    list_rust_source_files, normalize_path,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -64,6 +65,10 @@ pub fn analyze_module_graph(project: &ProjectInfo) -> Vec<Diagnostic> {
             let Ok(content) = fs::read_to_string(&file_path) else {
                 continue;
             };
+            // Pathologically nested files would overflow the stack inside syn.
+            if exceeds_parse_nesting_depth(&content) {
+                continue;
+            }
             all_source_text.push_str(&crate::unused_deps::strip_comments_and_strings(&content));
             all_source_text.push('\n');
 

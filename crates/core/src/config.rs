@@ -147,6 +147,45 @@ pub fn update_rule_severity_config(
     rule_id: &str,
     setting: Option<RuleSeveritySetting>,
 ) -> Result<PathBuf> {
+    update_severity_config_impl(
+        start_dir,
+        boundary_dir,
+        rule_id,
+        setting,
+        SeverityTarget::Rule,
+    )
+}
+
+/// Updates or creates `rust-nurse.toml` (or an existing config file) with the given
+/// category-wide severity override. Passing `None` removes an existing override.
+pub fn update_category_config(
+    start_dir: &Path,
+    boundary_dir: &Path,
+    category: &str,
+    setting: Option<RuleSeveritySetting>,
+) -> Result<PathBuf> {
+    update_severity_config_impl(
+        start_dir,
+        boundary_dir,
+        category,
+        setting,
+        SeverityTarget::Category,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SeverityTarget {
+    Rule,
+    Category,
+}
+
+fn update_severity_config_impl(
+    start_dir: &Path,
+    boundary_dir: &Path,
+    key: &str,
+    setting: Option<RuleSeveritySetting>,
+    target: SeverityTarget,
+) -> Result<PathBuf> {
     let loaded = load_config(start_dir, boundary_dir)?;
     let target_path = match loaded.path {
         Some(p) if p.file_name().and_then(|n| n.to_str()) != Some("Cargo.toml") => p,
@@ -154,12 +193,18 @@ pub fn update_rule_severity_config(
     };
 
     let mut cfg = loaded.config;
-    match setting {
-        Some(s) => {
-            cfg.rules.insert(rule_id.to_string(), s);
+    match (target, setting) {
+        (SeverityTarget::Rule, Some(s)) => {
+            cfg.rules.insert(key.to_string(), s);
         }
-        None => {
-            cfg.rules.remove(rule_id);
+        (SeverityTarget::Rule, None) => {
+            cfg.rules.remove(key);
+        }
+        (SeverityTarget::Category, Some(s)) => {
+            cfg.categories.insert(key.to_string(), s);
+        }
+        (SeverityTarget::Category, None) => {
+            cfg.categories.remove(key);
         }
     }
 

@@ -86,6 +86,8 @@ fn corpus_eval_on_self_workspace_is_fast_and_consistent() {
             offline: true,
             use_cache: false,
             is_diff_mode: false,
+            explicit_file_selection: false,
+            scope_roots: Vec::new(),
         },
     );
     let score = LocalScoreEngine.compute(&diags, project.source_file_count);

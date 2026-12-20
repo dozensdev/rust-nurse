@@ -103,6 +103,10 @@ pub fn scan_secrets_in_source(rel_path: &str, source: &str) -> Vec<Diagnostic> {
                             continue;
                         }
                     }
+                } else if is_placeholder_secret(full_match.as_str()) {
+                    // Token patterns (AWS keys, JWTs, PATs, ...) also honor the
+                    // known-benign sentinel list (e.g. AWS doc example keys).
+                    continue;
                 }
                 diagnostics.push(Diagnostic {
                     file_path: rel_path.to_string(),
@@ -148,6 +152,9 @@ pub fn scan_env_files(workspace_root: &Path) -> Vec<Diagnostic> {
                 .filter(|(n, _)| *n != "Hardcoded Credential Assignment")
             {
                 if let Some(m) = regex.find(line) {
+                    if is_placeholder_secret(m.as_str()) {
+                        continue;
+                    }
                     diagnostics.push(Diagnostic {
                         file_path: filename.clone(),
                         plugin: APP_NAME.to_string(),
@@ -289,6 +296,9 @@ pub fn scan_config_and_key_files(workspace_root: &Path) -> Vec<Diagnostic> {
                 .filter(|(n, _)| *n != "Hardcoded Credential Assignment")
             {
                 if let Some(m) = regex.find(line) {
+                    if is_placeholder_secret(m.as_str()) {
+                        continue;
+                    }
                     diagnostics.push(Diagnostic {
                         file_path: rel_path.clone(),
                         plugin: APP_NAME.to_string(),

@@ -41,7 +41,43 @@ pub fn get_worktree_fingerprint(dir: &Path) -> Option<String> {
     ))
 }
 
-pub fn get_changed_rust_files(dir: &Path, base_branch: &str) -> Result<HashSet<PathBuf>> {
+/// Returns `true` when the given git ref resolves to a commit.
+fn git_ref_exists(dir: &Path, git_ref: &str) -> bool {
+    run_git(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{git_ref}^{{commit}}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// Resolves the effective base branch for diff scans.
+///
+/// When the requested ref does not exist and the caller used the documented
+/// default (`main`), falls back to the other common default (`master`) and
+/// then to `origin/main` so CI does not fail purely because of the branch name.
+/// Any other (explicitly requested) ref is returned unchanged so typos fail loudly.
+pub fn resolve_effective_base(dir: &Path, requested: &str) -> String {
+    if requested != "main" || git_ref_exists(dir, requested) {
+        return requested.to_string();
+    }
+    for candidate in ["master", "origin/main"] {
+        if git_ref_exists(dir, candidate) {
+            return candidate.to_string();
+        }
+    }
+    requested.to_string()
+}
+
+pub fn get_changed_rust_files(
+    dir: &Path,
+    base_branch: &str,
+    include_untracked: bool,
+) -> Result<HashSet<PathBuf>> {
     validate_git_ref(base_branch)?;
     let git_info = get_git_info(dir)
         .ok_or_else(|| NurseError::Git("Not inside a git repository".to_string()))?;
@@ -62,7 +98,11 @@ pub fn get_changed_rust_files(dir: &Path, base_branch: &str) -> Result<HashSet<P
             "--",
         ],
     )?;
-    let untracked = run_git(dir, &["ls-files", "--others", "--exclude-standard"])?;
+    let untracked = if include_untracked {
+        run_git(dir, &["ls-files", "--others", "--exclude-standard"])?
+    } else {
+        String::new()
+    };
 
     let mut files = HashSet::new();
     for line in committed.lines().chain(untracked.lines()) {

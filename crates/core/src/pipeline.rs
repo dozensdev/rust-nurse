@@ -93,6 +93,7 @@ impl DiagnosticPipeline {
         ) && self.test_noise_set.contains(diag.rule.as_str())
             && self.resolve_severity_override(&diag).is_none()
         {
+            self.record_suppression(&diag.rule);
             return None;
         }
 

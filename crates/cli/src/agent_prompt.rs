@@ -59,7 +59,25 @@ pub fn build_agent_prompt(
             Tier::P2 => "P2",
             Tier::P3 => "P3",
         };
-        let title = rep.title.as_deref().unwrap_or(&g.rule_id);
+        let mut seen_files = BTreeSet::new();
+        let mut unique_files: Vec<(&str, usize)> = Vec::new();
+        for site in &g.sites {
+            if seen_files.insert(site.file_path.as_str()) {
+                unique_files.push((site.file_path.as_str(), site.line));
+            }
+        }
+        let raw_title = rep.title.as_deref().unwrap_or(&g.rule_id);
+        // Some diagnostic titles embed the first occurrence's file name
+        // ("Secret in a/.env: Database Connection String"). When a group spans
+        // several files, that name is misleading — strip it.
+        let title = if unique_files.len() > 1 {
+            raw_title
+                .rsplit_once(": ")
+                .map(|(_, rest)| rest)
+                .unwrap_or(raw_title)
+        } else {
+            raw_title
+        };
         let _ = writeln!(
             out,
             "{}. [{tier} {sev}] {}: {} (x{})",
@@ -71,14 +89,6 @@ pub fn build_agent_prompt(
         let _ = writeln!(out, "   Rule: {}", g.rule_id);
         let _ = writeln!(out, "   Why: {}", rep.message);
         let _ = writeln!(out, "   Fix: {}", rep.help);
-
-        let mut seen_files = BTreeSet::new();
-        let mut unique_files: Vec<(&str, usize)> = Vec::new();
-        for site in &g.sites {
-            if seen_files.insert(site.file_path.as_str()) {
-                unique_files.push((site.file_path.as_str(), site.line));
-            }
-        }
         for (file_path, line) in unique_files.iter().take(MAX_FILES_PER_RULE) {
             if *line > 0 {
                 let _ = writeln!(out, "   - {file_path}:{line}");

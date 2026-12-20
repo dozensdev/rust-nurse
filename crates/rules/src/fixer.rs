@@ -39,8 +39,23 @@ pub fn apply_safe_fixes(workspace_root: &Path, diagnostics: &[Diagnostic]) -> Fi
             continue;
         };
 
+        // Preserve the file's line-ending style so fixing a CRLF file does not
+        // rewrite every line and produce a whole-file diff.
+        let line_sep = if original.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let trailing_newline = if original.ends_with("\r\n") {
+            "\r\n"
+        } else if original.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         let mut lines: Vec<String> = original.lines().map(String::from).collect();
         let mut file_fixes = 0usize;
+        let mut delete_indices: Vec<usize> = Vec::new();
 
         for d in diags {
             if d.line == 0 {
@@ -58,16 +73,28 @@ pub fn apply_safe_fixes(workspace_root: &Path, diagnostics: &[Diagnostic]) -> Fi
             };
 
             if let Some(new_line) = fixed {
-                *line = new_line;
+                if new_line.is_empty() {
+                    // Statement removal (e.g. standalone `dbg!(x);`): drop the line.
+                    delete_indices.push(idx);
+                } else {
+                    *line = new_line;
+                }
                 file_fixes += 1;
             }
         }
 
         if file_fixes > 0 {
-            let mut updated = lines.join("\n");
-            if original.ends_with('\n') {
-                updated.push('\n');
+            if !delete_indices.is_empty() {
+                let del: std::collections::HashSet<usize> = delete_indices.into_iter().collect();
+                let mut idx = 0usize;
+                lines.retain(|_| {
+                    let keep = !del.contains(&idx);
+                    idx += 1;
+                    keep
+                });
             }
+            let mut updated = lines.join(line_sep);
+            updated.push_str(trailing_newline);
             if fs::write(&canon_file, updated).is_ok() {
                 summary.files_modified += 1;
                 summary.fixes_applied += file_fixes;
@@ -102,6 +129,13 @@ fn fix_dbg_macro_on_line(line: &str) -> Option<String> {
     let close = close_offset?;
     let inner = rest[..close].trim();
     let after = &rest[close + 1..];
+
+    // Standalone statement `dbg!(x);` -> remove the statement entirely
+    // instead of leaving a pointless `x;` expression behind.
+    if line[..start].trim().is_empty() && after.trim() == ";" {
+        return Some(String::new());
+    }
+
     Some(format!("{}{}{}", &line[..start], inner, after))
 }
 

@@ -1,7 +1,7 @@
 ---
 name: rust-nurse
 description: Use when finishing a Rust feature, fixing a bug, before committing Rust code, or when the user asks to scan, triage, or clean up Rust diagnostics with rust-nurse. Covers security, unsafe, async, correctness, performance, architecture, and Cargo health.
-version: "0.1.0"
+version: "0.2.0"
 ---
 
 # rust-nurse
@@ -41,6 +41,11 @@ When the user wants to understand a rule, disagrees with one, or wants to disabl
 | `rust-nurse --baseline report.json` | Report only new findings vs a saved `--json` report |
 | `rust-nurse --sarif` / `--json` | Machine-readable SARIF v2.1.0 or JsonReportV3 output |
 | `rust-nurse --agent-prompt` | Output prioritized markdown fix prompt for agents |
-| `rust-nurse --score` | Output only the numeric score (0–100) |
+| `rust-nurse --score-only` | Output only the numeric score (0–100) |
+| `rust-nurse --no-tui --compact` | One-line-per-diagnostic compact output |
+| `rust-nurse -c <dir>` | Run the scan in a specific working directory |
 | `rust-nurse --warning-exit-code 123` | Return custom exit code for non-blocking warnings in CI |
 | `rust-nurse why <file:line>` | Explain diagnostics and suppression at a single line |
+
+Output modes (`--json`, `--sarif`, `--compact`, `--score-only`, `--agent-prompt`) are
+mutually exclusive — combining them exits with code `2` and a clear error. Use one.

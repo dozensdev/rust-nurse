@@ -85,10 +85,14 @@ pub fn read_ptr(p: *const i32) -> i32 {
 
 #[test]
 fn detects_hardcoded_aws_secret() {
-    let code = r#"const KEY: &str = "AKIAIOSFODNN7EXAMPLE";"#;
+    let code = r#"const KEY: &str = "AKIAABCDEFGHIJKLMNOP";"#;
     let diags = scan_secrets_in_source("src/config.rs", code);
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].rule, "no-hardcoded-secrets");
+
+    // AWS's official documentation example key is a known-benign sentinel
+    let sentinel = r#"const KEY: &str = "AKIAIOSFODNN7EXAMPLE";"#;
+    assert!(scan_secrets_in_source("src/config.rs", sentinel).is_empty());
 
     // Production file whose name happens to contain "test" must still be scanned
     let diags_attest = scan_secrets_in_source("src/attestation.rs", code);
@@ -339,7 +343,7 @@ fn scans_config_and_pem_files_for_secrets() {
         "db_password = \"super-secret-value\"\n",
     )
     .unwrap();
-    fs::write(root.join("app.yaml"), "api_key: \"AKIAIOSFODNN7EXAMPLE\"\n").unwrap();
+    fs::write(root.join("app.yaml"), "api_key: \"AKIAABCDEFGHIJKLMNOP\"\n").unwrap();
     fs::write(
         root.join("creds.json"),
         "{\"jwt_secret\": \"my-real-jwt-secret-123\"}\n",
@@ -385,7 +389,7 @@ async fn web_handler(res: Result<String, ()>, x: f64) {
     std::mem::forget(String::new());
     let _ = Command::new("sh").arg("-c").arg(format!("echo {}", x));
     if x == 0.1 {}
-    let _s = res.unwrap_or(String::new());
+    let _s = res.unwrap_or(String::from("fallback-value"));
     match res {
         Ok(_) => {}
         Err(_) => {}

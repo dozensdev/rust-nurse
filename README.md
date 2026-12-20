@@ -128,20 +128,27 @@ let value = parsed.unwrap();
 | Command / Flag | Description |
 | --- | --- |
 | `rust-nurse [PATH...]` | Scan directory or specific `.rs` files |
-| `--scope full \| changed \| lines` | Scan whole workspace, changed files, or changed diff lines only |
-| `--base <BRANCH>` | Base branch for `--scope changed` / `lines` (default: `main`) |
+| `-c, --cwd <DIR>` | Working directory to run the scan in |
+| `--scope full \| changed \| lines` | Scan whole workspace, changed files, or changed diff lines only (default: `full`) |
+| `--base <BRANCH>` | Base branch for `--scope changed` / `lines` (default: `main`, falls back to `master`/`origin/main`) |
 | `--staged` | Scan git-staged `.rs` files (for pre-commit hooks) |
 | `--project <CRATE,...>` | Filter workspace scan to specific crate names or paths |
 | `--clippy` | Run `cargo clippy` and merge type-checked diagnostics |
 | `--fix` | Apply safe mechanical fixes (`no-dbg-macro`, `no-vec-collect-len`) |
 | `--json` / `--sarif` | Emit `JsonReportV3` or SARIF v2.1.0 JSON |
+| `--compact` | Compact one-line-per-diagnostic terminal output |
 | `--baseline <FILE>` | Compare against a saved `--json` report and report only new issues |
-| `--output-dir <DIR>` | Write `report.json` and `rust-nurse.sarif` artifacts |
+| `--output-dir <DIR>` | Write `report.json` and `rust-nurse.sarif` artifacts (combinable with any mode) |
 | `--agent-prompt` | Print a context-bounded Top-10 fix prompt for AI coding agents |
-| `--score` / `--no-score` | Print numeric score only, or skip scoring |
+| `--score-only` | Print the numeric score only (deprecated alias: `--score`) |
+| `--no-score` | Skip health score calculation |
+| `--color` / `--no-color` | Force or disable colored output (honors `NO_COLOR`) |
 | `--blocking error \| warning \| none` | Configure CI failure threshold (default: `error`) |
 | `--warning-exit-code <N>` | Custom exit code (`2-255`) when non-blocking warnings exist |
 | `rust-nurse why <file:line>` | Explain diagnostics and inline suppression at a specific line |
+
+Output modes are mutually exclusive: pick exactly one of `--json`, `--sarif`, `--compact`,
+`--score-only`, or `--agent-prompt`; combining them exits with code `2` and a clear error.
 
 ### Interactive TUI Controls
 

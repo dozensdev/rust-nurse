@@ -69,6 +69,11 @@ impl FileLintCache {
         if !self.dirty {
             return;
         }
+        // Only persist when the workspace root is a real cargo project, so
+        // ad-hoc scans of arbitrary directories never pollute the scanned tree.
+        if !is_cargo_project_root(self.workspace_root()) {
+            return;
+        }
         if let Some(parent) = self.cache_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -76,6 +81,64 @@ impl FileLintCache {
             let _ = fs::write(&self.cache_path, json);
         }
     }
+
+    fn workspace_root(&self) -> &Path {
+        self.cache_path
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap_or_else(|| Path::new("."))
+    }
+}
+
+/// True when `dir` itself contains a `Cargo.toml` (package or workspace root).
+/// Used to keep `.rust-nurse-cache/` out of directories that merely got scanned.
+fn is_cargo_project_root(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file()
+}
+
+/// Cached `ProjectInfo` so `cargo metadata` does not have to run on every scan.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectInfoCache {
+    pub key: String,
+    pub info: serde_json::Value,
+}
+
+impl ProjectInfoCache {
+    /// Returns the cached project info when `key` matches. The caller refreshes
+    /// volatile fields (e.g. `source_file_count`) after a hit.
+    pub fn load_matching(path: &Path, key: &str) -> Option<serde_json::Value> {
+        let raw = fs::read_to_string(path).ok()?;
+        let parsed: ProjectInfoCache = serde_json::from_str(&raw).ok()?;
+        if parsed.key == key {
+            Some(parsed.info)
+        } else {
+            None
+        }
+    }
+
+    pub fn save(path: &Path, key: String, info: &serde_json::Value) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let payload = ProjectInfoCache {
+            key,
+            info: info.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&payload) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+/// mtime (nanos) + size fingerprint used for cache invalidation.
+pub fn file_fingerprint(path: &Path) -> Option<(u128, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some((mtime.as_nanos(), meta.len()))
 }
 
 pub fn hash_bytes(bytes: &[u8]) -> String {
@@ -108,6 +171,11 @@ impl WholeScanCache {
         let path = workspace_root
             .join(CACHE_DIR_NAME)
             .join("whole-scan-cache.json");
+        // Same pollution guard as the per-file cache: never write into a
+        // directory that is not a real cargo project root.
+        if !is_cargo_project_root(workspace_root) {
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }

@@ -9,3 +9,4 @@ temp/
 *.tgz
 baseline.json
 rust-nurse.sarif
+tt/

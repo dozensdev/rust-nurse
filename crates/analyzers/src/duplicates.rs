@@ -1,7 +1,9 @@
 use rayon::prelude::*;
 use rust_nurse_core::brand::APP_NAME;
 use rust_nurse_core::cache::hash_bytes;
-use rust_nurse_core::{Category, Diagnostic, ProjectInfo, Severity, Tier};
+use rust_nurse_core::{
+    Category, Diagnostic, ProjectInfo, Severity, Tier, exceeds_parse_nesting_depth,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -33,6 +35,11 @@ pub fn find_duplicate_functions(project: &ProjectInfo, files: &[PathBuf]) -> Vec
             let Ok(content) = fs::read_to_string(file_path) else {
                 return Vec::new();
             };
+            // Pathologically nested files would overflow the stack inside
+            // syn; skip them here exactly like the per-file scanner does.
+            if exceeds_parse_nesting_depth(&content) {
+                return Vec::new();
+            }
             let Ok(parsed) = syn::parse_file(&content) else {
                 return Vec::new();
             };

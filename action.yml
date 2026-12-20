@@ -1,0 +1,102 @@
+name: 'rust-nurse'
+description: >-
+  Scan Rust code with rust-nurse and gate CI on findings. On pull requests it can
+  post a summary comment with the health score and top issues.
+author: 'rust-nurse'
+
+branding:
+  icon: 'stethoscope'
+  color: 'orange'
+
+inputs:
+  path:
+    description: 'Project directory to scan'
+    required: false
+    default: '.'
+  scope:
+    description: >-
+      What to scan/report on pull requests: 'changed' (only issues the PR introduces
+      vs base — the default), 'lines' (issues on the changed lines), or 'full'
+      (the entire project). Non-PR events always scan the full project.
+    required: false
+    default: 'changed'
+  base:
+    description: 'Base git ref for changed/lines scope (default: main, falls back to master)'
+    required: false
+    default: 'main'
+  project:
+    description: 'Workspace crate(s) to scan, comma-separated (empty = whole workspace)'
+    required: false
+    default: ''
+  blocking:
+    description: 'Severity that fails the check: error (default), warning, or none'
+    required: false
+    default: 'error'
+  clippy:
+    description: 'Also run cargo clippy and merge type-checked diagnostics'
+    required: false
+    default: 'false'
+  comment:
+    description: 'Post a summary comment on the pull request (requires pull-requests: write)'
+    required: false
+    default: 'true'
+  sarif-upload:
+    description: 'Upload the SARIF report to GitHub Code Scanning (requires security-events: write)'
+    required: false
+    default: 'true'
+  tool-version:
+    description: 'rust-nurse version to install (cargo install rust-nurse@VERSION, empty = latest)'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Working directory for all steps'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install rust-nurse
+      shell: bash
+      run: |
+        if [ -n "${{ inputs.tool-version }}" ]; then
+          cargo install rust-nurse@${{ inputs.tool-version }} --locked
+        else
+          cargo install rust-nurse --locked
+        fi
+
+    - name: Run rust-nurse
+      id: scan
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_BLOCKING: ${{ inputs.blocking }}
+      run: |
+        set -euo pipefail
+        args=(--json --output-dir rust-nurse-artifacts --blocking "$INPUT_BLOCKING")
+        if [ "${{ github.event_name }}" = "pull_request" ] && [ "$INPUT_SCOPE" != "full" ]; then
+          args+=(--scope "$INPUT_SCOPE" --base "${{ inputs.base }}")
+        fi
+        if [ -n "${{ inputs.project }}" ]; then
+          args+=(--project "${{ inputs.project }}")
+        fi
+        if [ "${{ inputs.clippy }}" = "true" ]; then
+          args+=(--clippy)
+        fi
+        rust-nurse "${args[@]}" "${{ inputs.path }}"
+
+    - name: Comment on pull request
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        rust-nurse ci comment --report rust-nurse-artifacts/report.json \
+          | gh pr comment "${{ github.event.pull_request.number }}" --body-file -
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: inputs.sarif-upload == 'true' && always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.working-directory && format('{0}/rust-nurse-artifacts/rust-nurse.sarif', inputs.working-directory) || 'rust-nurse-artifacts/rust-nurse.sarif' }}

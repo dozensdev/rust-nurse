@@ -168,7 +168,10 @@ pub fn print_code_frame_with_caret(
         return;
     }
     let full = workspace_root.join(rel_path);
-    let Ok(content) = fs::read_to_string(&full).or_else(|_| fs::read_to_string(rel_path)) else {
+    if !full.starts_with(workspace_root) {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(&full) else {
         return;
     };
     let lines: Vec<&str> = content.lines().collect();

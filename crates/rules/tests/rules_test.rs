@@ -545,3 +545,82 @@ fn applies_multiple_fixes_on_single_line() {
     assert!(!updated.contains("dbg!("), "updated: {updated}");
     assert!(updated.contains(".count()"), "updated: {updated}");
 }
+
+#[test]
+fn avoids_false_positives_for_tokio_net_command_map_get_and_guarded_paths() {
+    let code = r#"
+use std::collections::HashMap;
+use tokio::net::TcpListener;
+use tokio::process::Command as TokioCommand;
+
+async fn map_get_not_ssrf(agent_id: &str, thread_id: &str) {
+    let key = format!("{agent_id}:{thread_id}");
+    let map: HashMap<String, i32> = HashMap::new();
+    let _ = map.get(&key);
+}
+
+async fn tokio_async_primitives_not_blocking(addr: &str, root: &str, cmd: &str) -> std::io::Result<()> {
+    let _listener = TcpListener::bind(addr).await?;
+    let _ = tokio::net::TcpListener::bind(addr).await?;
+    let _out = TokioCommand::new("powershell")
+        .args(["-NoProfile", "-Command", cmd])
+        .current_dir(root)
+        .output()
+        .await?;
+    let _out2 = tokio::process::Command::new("powershell")
+        .output()
+        .await?;
+    Ok(())
+}
+
+fn alnum_filtered_path(base_dir: &std::path::Path, thread_id: &str) {
+    let tid: String = thread_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let spec_path = base_dir.join(format!("{tid}-scene.json"));
+    let _ = std::fs::read(&spec_path);
+    let _ = std::fs::write(&spec_path, b"ok");
+}
+
+async fn guarded_async_path(base_dir: &std::path::Path, raw: &str) -> Result<(), ()> {
+    let guarded = base_dir.join(format!("{raw}.json"));
+    if !guarded.starts_with(base_dir) {
+        return Err(());
+    }
+    let _ = tokio::fs::write(&guarded, b"ok").await;
+    Ok(())
+}
+
+async fn std_blocking_still_fires(addr: &str) {
+    let _ = std::net::TcpListener::bind(addr);
+    let _ = std::process::Command::new("ls").output();
+}
+"#;
+    let project = sample_project(&["tokio", "async", "reqwest", "lib"]);
+    let config = NurseConfig::default();
+    let lines: Vec<String> = code.lines().map(String::from).collect();
+    let parsed = syn::parse_file(code).unwrap();
+    let ctx = AstScanContext::from_project("src/lib.rs", &lines, &project, &config, true);
+    let diags = run_ast_rules(&ctx, &parsed);
+
+    assert!(
+        !diags.iter().any(|d| d.rule == "no-ssrf-format-url"),
+        "unexpected SSRF findings: {diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d.rule == "no-path-traversal"),
+        "unexpected path traversal findings: {diags:?}"
+    );
+
+    let blocking: Vec<usize> = diags
+        .iter()
+        .filter(|d| d.rule == "no-blocking-in-async")
+        .map(|d| d.line)
+        .collect();
+    assert_eq!(
+        blocking.len(),
+        2,
+        "expected only std::net::TcpListener::bind and std::process::Command::output, got {blocking:?} ({diags:?})"
+    );
+}

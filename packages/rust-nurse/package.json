@@ -1,6 +1,6 @@
 {
   "name": "rust-nurse",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Fast, deterministic health scanner for Rust crates and workspaces.",
   "license": "MIT",
   "keywords": [

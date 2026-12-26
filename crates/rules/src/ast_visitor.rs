@@ -438,7 +438,20 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                         }
                     }
                     if is_sanitized_path_expr(&init.expr) {
+                        self.tainted_vars.remove(&var_name);
                         self.sanitized_vars.insert(var_name);
+                    } else if let Some(component) = extract_joined_component_expr(&init.expr) {
+                        if !is_unsanitized_join_component(
+                            component,
+                            &self.tainted_vars,
+                            &self.sanitized_vars,
+                            &self.pub_fn_params,
+                        ) {
+                            self.tainted_vars.remove(&var_name);
+                            self.sanitized_vars.insert(var_name);
+                        } else {
+                            self.tainted_vars.insert(var_name);
+                        }
                     } else if is_tainted_expr(
                         &init.expr,
                         &self.tainted_vars,
@@ -611,6 +624,15 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
             self.in_else_chain = true;
             visit::visit_expr(self, else_expr);
             self.in_else_chain = prev;
+        }
+        // Early-return `if !path.starts_with(&base) { return / bail!(...); }`
+        // guards validate `path` against the base directory for subsequent
+        // statements in the same scope.
+        if node.else_branch.is_none() && block_always_exits(&node.then_branch) {
+            if let Some(guarded) = extract_negated_starts_with_ident(&node.cond) {
+                self.tainted_vars.remove(&guarded);
+                self.sanitized_vars.insert(guarded);
+            }
         }
         if chain_eligible {
             self.nesting_depth -= 1;
@@ -1092,9 +1114,10 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                 && (matches_path_tail(&path_str, "thread::sleep")
                     || path_str == "sleep"
                     || path_str.starts_with("std::fs::")
-                    || matches_path_tail(&path_str, "TcpStream::connect")
-                    || matches_path_tail(&path_str, "TcpListener::bind")
-                    || matches_path_tail(&path_str, "UdpSocket::bind")
+                    || (!path_str.starts_with("tokio::")
+                        && (matches_path_tail(&path_str, "TcpStream::connect")
+                            || matches_path_tail(&path_str, "TcpListener::bind")
+                            || matches_path_tail(&path_str, "UdpSocket::bind")))
                     || matches_path_tail(&path_str, "io::stdin"))
             {
                 self.emit(
@@ -1177,6 +1200,8 @@ impl<'ast, 'a, 'b> Visit<'ast> for RuleVisitor<'a, 'b> {
                                 Some(rust_nurse_core::Severity::Warning),
                             );
                         }
+                    } else if is_sanitized_ident_expr(arg, &self.sanitized_vars) {
+                        // Validated earlier via sanitization or `starts_with(base)` guard.
                     } else if is_tainted_expr(
                         arg,
                         &self.tainted_vars,
@@ -1977,6 +2002,7 @@ fn is_sanitized_path_expr(expr: &Expr) -> bool {
             m == "replace"
                 || m == "file_name"
                 || m.contains("sanitize")
+                || (m == "collect" && is_alnum_filter_chain(&mc.receiver))
                 || is_sanitized_path_expr(&mc.receiver)
         }
         Expr::Call(c) => {
@@ -1985,6 +2011,114 @@ fn is_sanitized_path_expr(expr: &Expr) -> bool {
                 return s.contains("sanitize") || s.ends_with("file_name");
             }
             false
+        }
+        _ => false,
+    }
+}
+
+fn is_alnum_filter_chain(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall(mc) => {
+            if mc.method == "filter" {
+                let has_alnum_check = mc.args.iter().any(|arg| {
+                    if let Expr::Closure(cl) = arg {
+                        let mut names = Vec::new();
+                        collect_all_idents(&cl.body, &mut names);
+                        names
+                            .iter()
+                            .any(|n| n == "is_ascii_alphanumeric" || n == "is_alphanumeric")
+                    } else {
+                        false
+                    }
+                });
+                if has_alnum_check {
+                    return true;
+                }
+            }
+            is_alnum_filter_chain(&mc.receiver)
+        }
+        _ => false,
+    }
+}
+
+fn collect_all_idents(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::MethodCall(mc) => {
+            out.push(mc.method.to_string());
+            collect_all_idents(&mc.receiver, out);
+            for arg in &mc.args {
+                collect_all_idents(arg, out);
+            }
+        }
+        Expr::Binary(b) => {
+            collect_all_idents(&b.left, out);
+            collect_all_idents(&b.right, out);
+        }
+        Expr::Call(c) => {
+            collect_all_idents(&c.func, out);
+            for arg in &c.args {
+                collect_all_idents(arg, out);
+            }
+        }
+        Expr::Reference(r) => collect_all_idents(&r.expr, out),
+        Expr::Paren(p) => collect_all_idents(&p.expr, out),
+        Expr::Group(g) => collect_all_idents(&g.expr, out),
+        Expr::Path(p) => {
+            if let Some(last) = p.path.segments.last() {
+                out.push(last.ident.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_sanitized_ident_expr(expr: &Expr, sanitized_vars: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Reference(r) => is_sanitized_ident_expr(&r.expr, sanitized_vars),
+        Expr::Path(p) if p.path.segments.len() == 1 => {
+            sanitized_vars.contains(&p.path.segments[0].ident.to_string())
+        }
+        _ => false,
+    }
+}
+
+fn extract_negated_starts_with_ident(cond: &Expr) -> Option<String> {
+    if let Expr::Unary(u) = cond {
+        if matches!(u.op, syn::UnOp::Not(_)) {
+            if let Expr::MethodCall(mc) = &*u.expr {
+                if mc.method == "starts_with" {
+                    if let Expr::Path(p) = &*mc.receiver {
+                        if p.path.segments.len() == 1 {
+                            return Some(p.path.segments[0].ident.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn block_always_exits(block: &Block) -> bool {
+    let Some(last) = block.stmts.last() else {
+        return false;
+    };
+    match last {
+        Stmt::Expr(expr, _) => expr_exits(expr),
+        Stmt::Macro(sm) => {
+            let p = path_to_string(&sm.mac.path);
+            p.ends_with("bail") || p.ends_with("panic") || p == "unreachable"
+        }
+        _ => false,
+    }
+}
+
+fn expr_exits(expr: &Expr) -> bool {
+    match expr {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(m) => {
+            let p = path_to_string(&m.mac.path);
+            p.ends_with("bail") || p.ends_with("panic") || p == "unreachable"
         }
         _ => false,
     }
@@ -2262,7 +2396,7 @@ fn is_any_command_chain(expr: &Expr, resolve: &dyn Fn(&Path) -> String) -> bool 
         Expr::Call(c) => {
             if let Expr::Path(p) = &*c.func {
                 let s = resolve(&p.path);
-                return matches_path_tail(&s, "Command::new");
+                return matches_path_tail(&s, "Command::new") && !s.starts_with("tokio::");
             }
             false
         }

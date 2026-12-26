@@ -87,3 +87,26 @@ jobs:
           files: |
             rust-nurse-*.tar.gz
             rust-nurse-*.zip
+
+  publish-npm:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Ensure npm supports Trusted Publishing
+        run: npm install -g npm@latest
+      - name: Sync package version from tag
+        working-directory: packages/rust-nurse
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - name: Publish to npm
+        working-directory: packages/rust-nurse
+        run: npm publish --provenance --access public
